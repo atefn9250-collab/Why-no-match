@@ -29,11 +29,14 @@ def test_missing_amount_column_raises():
                 key="id", amount_columns=["amout"])
 
 
-def test_amount_column_only_in_new_raises():
+def test_amount_column_only_in_new_warns_join_only():
+    # Audit 4: amount on one side only is the join-preflight scenario;
+    # it warns and skips the bridge instead of raising.
     old = Table("old", ["id"], [{"id": "a"}])
-    with pytest.raises(ValueError, match="Amount column"):
-        compare(old, table([{"id": "a", "amount": 9}]),
+    r = compare(old, table([{"id": "a", "amount": 9}]),
                 key="id", amount_columns=["amount"])
+    assert r.bridges == []
+    assert any("only in the new" in w for w in r.warnings)
 
 
 # --- defects from external review, verified before fixing ---

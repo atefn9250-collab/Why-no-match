@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=61", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -13,15 +13,20 @@ authors = [{ name = "Nour Atef" }]
 keywords = ["data-analysis", "reconciliation", "excel", "csv", "diff", "data-quality"]
 classifiers = [
     "Development Status :: 3 - Alpha",
-    "Intended Audience :: Financial and Insurance Industry",
+    "Intended Audience :: End Users/Desktop",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Topic :: Office/Business :: Financial :: Spreadsheet",
 ]
-dependencies = ["openpyxl>=3.1"]
+dependencies = ["openpyxl>=3.1,<4"]
 
 [project.optional-dependencies]
-dev = ["pytest>=7"]
+dev = ["pytest>=7", "build", "coverage"]
 
 [project.scripts]
 why-no-match = "why_no_match.cli:main"
@@ -35,3 +40,9 @@ where = ["src"]
 
 [tool.setuptools.dynamic]
 version = { attr = "why_no_match.__version__" }
+
+[tool.setuptools.package-data]
+why_no_match = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

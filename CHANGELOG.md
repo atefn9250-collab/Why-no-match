@@ -4,6 +4,71 @@ All notable changes to why-no-match are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versions
 follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [0.3.0] - 2026-12-13
+
+### Fixed
+- Exact decimal arithmetic at any magnitude: sums accumulate as
+  fractions, key identity never rounds, and bridges close even beyond
+  28 digits or under a hostile host Decimal context. Absurd exponents
+  are rejected with a warning instead of crashing or exploding reports.
+- Corrupt .xlsx files are clean errors (exit 2), never tracebacks.
+  A lying worksheet dimension no longer truncates rows; duplicate zip
+  entries and oversized expansions are refused; hidden sheets, merged
+  cells, currency number formats and hyperlinks warn explicitly.
+- Output guard also refuses hardlinks to inputs and non-regular files
+  (FIFO); outputs are written atomically before printing.
+- Diagnosis recognises combined causes and currency differences (never
+  suggested as a formatting fix); fixed-key suggestions warn when they
+  would create duplicates.
+- Duplicate-key group movements are reported separately from changed
+  cells in bridges, reports and the diff export.
+- Reports: Markdown/HTML match the text report's sections, link/bidi/
+  terminal injection is escaped, cell text is length-capped, HTML gets
+  lang/dir from content. Diff/fixed-keys CSVs carry a UTF-8 BOM.
+- Amount formats: -$100, +1,000, 12% EGP, Arabic separators/percent,
+  100 LE / جنيه, more ISO codes; two currency markers are rejected.
+- Join preflight validates its columns and counts bad/missing measures;
+  an amount column in only one file still gets preflight (join-only).
+- Blank rows are counted with a warning and CSV errors carry true line
+  numbers; per-file --encoding-old/--encoding-new; --version;
+  python -m why_no_match; warnings make the result not clean (exit 1).
+
+## [0.2.1] - 2026-12-13
+
+### Fixed
+- The documented composite-key form `--key branch,invoice` now works in
+  the CLI (it previously failed with "column not found"); repeated
+  `--key` and mixed forms also work, and empty parts (`--key branch,`)
+  are a clear error.
+- Mixed currencies in one `--amount` column (e.g. `$100` and `€100`, in
+  one file or across both) now produce an explicit WARNING in the
+  terminal, Markdown and HTML reports; totals are flagged as not being
+  one unit instead of silently adding different currencies. A symbol and
+  its usual code (`$` / `USD`) count as the same currency.
+- Markdown reports escape raw HTML from cell values (`<script>` can no
+  longer pass through) and escape pipes/newlines so tables cannot break.
+- Two output flags pointing at the same file (`--report X --diffs X`,
+  including via symlink) are rejected with exit code 2 before anything
+  is printed or written; output paths are validated up front, so a bad
+  `--report` path errors before the text report instead of after it.
+- `--limit` with a negative value is a clear error (0 still means all);
+  duplicate `--amount` columns are de-duplicated instead of printing the
+  same bridge twice.
+- A file containing a stray NUL byte now reports a clear
+  corrupt/binary-file error instead of garbled columns from a mistaken
+  UTF-16 detection (genuine UTF-16 without BOM is still detected).
+
+### Performance
+- Large files: parsed amounts are cached, bridge/join sums are computed
+  in one pass per column instead of re-summing per key group, cell
+  comparison short-circuits identical/text cells, and unmatched-key
+  diagnosis no longer builds indexes when nothing is unmatched.
+  100k x 100k rows: identical files ~32s -> ~2.3s, half-unmatched
+  ~22s -> ~7.8s in the audit environment, with lower peak memory.
+  Semantics unchanged.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added
@@ -41,3 +106,9 @@ follow [Semantic Versioning](https://semver.org/).
   join/fan-out preflight with duplication vs disappearance effects,
   key-mismatch diagnosis, terminal/Markdown/HTML reports, fixed-keys CSV,
   exit codes 0/1/2, 27 tests and a 180-case stress suite.
+
+[Unreleased]: https://github.com/atefn9250-collab/Why-no-match/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/atefn9250-collab/Why-no-match/releases/tag/v0.3.0
+[0.2.1]: https://github.com/atefn9250-collab/Why-no-match/releases/tag/v0.2.1
+[0.2.0]: https://github.com/atefn9250-collab/Why-no-match/releases/tag/v0.2.0
+[0.1.0]: https://github.com/atefn9250-collab/Why-no-match/releases/tag/v0.1.0

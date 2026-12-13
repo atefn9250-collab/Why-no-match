@@ -1,4 +1,4 @@
-"""170-case stress harness for why-no-match.
+"""180-case stress harness for why-no-match.
 
 Run:  python tests/stress_170.py
 Writes tests/STRESS_REPORT.md and exits non-zero if any case fails.
@@ -13,7 +13,8 @@ Real datasets (downloaded 2026-12-13, public, no login):
 Each real dataset gets a synthetic unique key R00000... (documented, since
 the source files have no unique id column) and its real numeric column as
 the amount. 20 documented mutations per dataset = 100 cases, plus 70
-seeded generated cases = 170 exactly.
+seeded generated cases + 10 external-review cases = 180 exactly.
+Cases build Table objects directly; file reading is covered by pytest.
 """
 from __future__ import annotations
 
@@ -47,7 +48,10 @@ def dec(v):
     """Oracle amount parsing: thousands commas, decimal comma, no inf/nan."""
     if v is None or isinstance(v, bool):
         return None
-    text = str(v).strip().rstrip("%")
+    text = str(v).strip()
+    percent = text.endswith("%")
+    if percent:
+        text = text[:-1].strip()
     if re.fullmatch(r"-?\d{1,3}(,\d{3})+(\.\d+)?", text):
         text = text.replace(",", "")
     elif re.fullmatch(r"-?\d{1,3}(\.\d{3})+,\d+", text):
@@ -60,7 +64,12 @@ def dec(v):
         result = Decimal(text)
     except InvalidOperation:
         return None
-    return result if result.is_finite() else None
+    if not result.is_finite():
+        return None
+    if percent:
+        sign, digits, exp = result.as_tuple()
+        result = Decimal((sign, digits, exp - 2))
+    return result
 
 
 def oracle(old_rows, new_rows):

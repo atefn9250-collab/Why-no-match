@@ -3,11 +3,12 @@
 **Sales says 1,200 active accounts. Finance says 980. The meeting spends forty
 minutes on whose number is real.**
 
-`why-no-match` compares two Excel/CSV files and explains — exactly, row by
-row and unit by unit — why their rows, keys and totals do not match. Every
-number it prints is a count, a sum or a set operation over your files. No AI,
-no probability, no sampling: the same input always produces the same output,
-and every figure can be checked by hand.
+`why-no-match` compares two Excel/CSV files and explains — row by row and
+unit by unit — why their rows, keys and totals do not match. Every number
+it prints is a count, an exact decimal sum or a set operation over your
+files. No AI, no probability, no sampling: the same input always produces
+the same output, and every figure can be checked by hand. Where input
+cannot be read exactly, it errors or warns instead of guessing.
 
 Built for data and business analysts who live in Excel, Power Query and
 Power BI, in any industry and any country.
@@ -69,6 +70,8 @@ And the fan-out check, before a merge silently inflates a measure
 from the loss of unmatched rows):
 
 ```console
+$ why-no-match examples/orders_by_customer.csv examples/customers.csv \
+    --key customer --amount amount
 Join preflight (old JOIN new on key):
   inner join would produce 11 rows from 6 x 6 input rows
   sum of 'amount' before join: 4,230; after inner join: 6,830; net change: 2,600
@@ -94,12 +97,26 @@ never leaves your machine.
 
 ```bash
 why-no-match OLD NEW --key COLUMN [--key COLUMN ...]   # composite keys
-             [--amount COLUMN ...] [--tolerance 0.01]
-             [--encoding utf-16] [--limit 50] [--summary]
+             [--amount COLUMN] [--amount COLUMN ...] [--tolerance 0.01]
+             [--encoding utf-16] [--encoding-old ENC] [--encoding-new ENC]
+             [--limit 50] [--summary] [--version]
              [--report report.md] [--html report.html]
              [--diffs diffs.csv] [--fixed-keys fixes.csv]
              [--sheet-old NAME] [--sheet-new NAME]
 ```
+
+Composite keys: `--key branch,invoice` or `--key branch --key invoice`
+(both forms can be mixed). `--amount` may be repeated for several
+columns; naming the same column twice is de-duplicated. An `--amount`
+column present in only one file still gets join preflight (the
+fact-table × dimension-table case) with a warning and no bridge.
+Inputs may be `.csv`, `.tsv`, `.txt`, `.xlsx` or `.xlsm`; CSV delimiters
+(`,`, `;`, tab, `|`) are sniffed. `--limit 0`
+shows all detail entries; a negative limit is an error. `--tolerance`
+applies to every numeric cell, not only `--amount` columns. Each output
+flag (`--report`, `--html`, `--diffs`, `--fixed-keys`) needs its own
+path: two outputs pointing at the same file, or an output overwriting
+an input, are rejected before anything is printed or written.
 
 As a library:
 
@@ -122,6 +139,7 @@ otherwise:
 | [daff](https://github.com/paulfitz/daff) | Table alignment, diffs and patches, many languages | Developer/git oriented; no totals bridge, fan-out prediction or key diagnosis |
 | [data-diff](https://github.com/datafold/data-diff) (archived 2024) / [reladiff](https://github.com/erezsh/reladiff) | Fast diffing of large tables across databases | Database/warehouse tools for engineers; not Excel/CSV files, no bridge or diagnosis |
 | [ExcelMerge](https://github.com/skanmera/ExcelMerge) / [ExcelCompare](https://github.com/na-ka-na/ExcelCompare) | Visual/CLI workbook diff | Cell diff only; no reconciliation bridge, fan-out check or key diagnosis |
+| Power Query anti-joins / XLOOKUP, pandas `merge(validate=)`, DuckDB | Already in your stack, zero install | You assemble the checks yourself; no bridge decomposition or per-key reason |
 
 `why-no-match` exists for the analyst's question those tools do not answer:
 *why* don't these match — which rows, which keys, for what exact reason, and
@@ -133,9 +151,14 @@ Plain and signed numbers; thousands separators (`1,000`, `1_000`);
 European decimal comma (`1,5` = 1.5, `1.234,56`); accounting negatives
 (`(500)` = -500); currency symbols and codes (`$1,000`, `1000 EGP`);
 percentages as fractions (`12%` = 0.12, as Excel stores them);
-Arabic-Indic digits (`٥٠٠` = 500); Unicode minus. Anything else is
+Arabic-Indic digits (`٥٠٠` = 500, `٥٠٠٫٥٠`, `١٬٠٠٠`, `١٢٪`);
+`100 LE` / `500 جنيه`; Unicode minus; trailing minus (`100-`). Anything else is
 counted and warned about, never silently treated as zero. Note `1,234`
-reads as 1234 (thousands), the common business-file convention.
+reads as 1234 (thousands), the common business-file convention. If one
+`--amount` column mixes currencies (`$100` next to `€100`, within a file
+or across both files), the report warns explicitly that its totals add
+different currencies as if they were one unit; a symbol and its usual
+code (`$` / `USD`, `€` / `EUR`) count as the same currency.
 
 Files are read strictly: duplicate column names, rows wider or narrower
 than the header, and unclosed CSV quotes are errors, not silently dropped
@@ -152,8 +175,16 @@ data. UTF-8, UTF-16/32 and cp1252/Latin-1 encodings are auto-detected
   flag the damage; it cannot invent the lost digits.
 - **Cell-by-cell changes are reported for unique keys.** When a key is
   duplicated, the tool reports the duplicates and still closes the totals
-  bridge, but does not guess which duplicate row changed.
-- **Decimals are exact** (Python `Decimal`), so bridges close to the unit.
+  bridge, but does not guess which duplicate row changed. Duplicated
+  keys count as "files differ" (exit code `1`) even if the two files are
+  identical, because a duplicated key is itself a reconciliation problem.
+  Any warning (blank keys, mixed currencies, merged cells, encoding
+  fallback) also exits `1`: a warning means the comparison needs a human
+  look before the numbers are trusted.
+  Using the same column as both `--key` and `--amount` is allowed.
+- **Decimals are exact** (arbitrary-precision sums, no context rounding),
+  so bridges close to the unit at any magnitude. Absurd exponents
+  (`1e1000000`) are rejected as non-numeric with a warning.
   Values that do not parse as numbers are counted and reported, never
   silently treated as zero without a note.
 - Large files are loaded in memory. This is an analyst tool for files, not a
