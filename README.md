@@ -1,0 +1,148 @@
+# why-no-match
+
+**Sales says 1,200 active accounts. Finance says 980. The meeting spends forty
+minutes on whose number is real.**
+
+`why-no-match` compares two Excel/CSV files and explains — exactly, row by
+row and unit by unit — why their rows, keys and totals do not match. Every
+number it prints is a count, a sum or a set operation over your files. No AI,
+no probability, no sampling: the same input always produces the same output,
+and every figure can be checked by hand.
+
+Built for data and business analysts who live in Excel, Power Query and
+Power BI, in any industry and any country.
+
+## What it does
+
+Given an old and a new file and the key column they share, it reports:
+
+1. **Row diff** — matched, added and removed keys, and every changed cell
+   (`old -> new`).
+2. **Totals bridge** — for any numeric column, the difference between the
+   two totals decomposed so it closes to the unit:
+   `old total + added − removed + changed = new total`.
+3. **Join preflight** — before you merge: duplicate keys on each side and how
+   often, the exact number of rows an inner/left join will produce, and how
+   much a measure will inflate after the join (the silent fan-out that turns
+   revenue of 4,230 into 6,830).
+4. **Key mismatch diagnosis** — for every key that did not match, the exact
+   reason: trailing whitespace, an invisible character (named, with its
+   Unicode code point — NBSP, zero-width space, BOM…), case difference,
+   number stored as text, leading zeros, different Unicode normalization,
+   repeated internal whitespace, or genuinely not present.
+5. **Reports** — terminal output, Markdown and HTML reports, and an optional
+   CSV of suggested key fixes. Exit code `1` when files differ, so scripts
+   and CI can gate on it.
+
+## Example
+
+```console
+$ why-no-match orders_old.csv orders_new.csv --key order_id --amount amount
+Why don't these match?  orders_old.csv  vs  orders_new.csv  (key: order_id)
+========================================================================
+Rows: 4 -> 4
+Matched keys: 2   Added keys: 2   Removed keys: 2   Changed cells: 1
+
+Totals bridge for 'amount':
+  old total        2,550
+  + added rows     1,650
+  - removed rows   1,050
+  + changed rows   50
+  = new total      3,200   (delta 650, bridge closes exactly)
+
+Changed cells (key, column, old -> new):
+  A-2  amount: '500' -> '550'
+
+Why unmatched keys did not match:
+  [old] 'A-3': extra-whitespace — differs only by leading/trailing whitespace  (near match on other side: 'A-3 ')
+  [old] 'A-4': not-present — no similar key exists on the other side; the record is genuinely absent
+  ...
+```
+
+And the fan-out check, before a merge silently inflates a measure:
+
+```console
+$ why-no-match orders_by_customer.csv customers.csv --key customer --amount amount
+...
+Join preflight (old JOIN new on key):
+  inner join would produce 11 rows from 6 x 6 input rows
+  sum of 'amount' before join: 4,230; after inner join: 6,830; inflation: 2,600
+```
+
+The example files are in [`examples/`](examples/).
+
+## Install
+
+```bash
+pip install why-no-match        # once published to PyPI
+# or from source:
+git clone https://github.com/atefn9250-collab/why-no-match
+cd why-no-match && pip install .
+```
+
+Requires Python 3.9+. The only dependency is `openpyxl` (for `.xlsx` files);
+CSV/TSV handling is standard library. Everything runs locally — your data
+never leaves your machine.
+
+## Usage
+
+```bash
+why-no-match OLD NEW --key COLUMN [--amount COLUMN ...]
+             [--report report.md] [--html report.html]
+             [--fixed-keys fixes.csv]
+             [--sheet-old NAME] [--sheet-new NAME]
+```
+
+As a library:
+
+```python
+from why_no_match import compare, join_check, read_table
+
+result = compare(read_table("old.xlsx"), read_table("new.xlsx"),
+                 key="order_id", amount_columns=["amount"])
+print(result.bridges[0].closes)   # True: the totals bridge closes exactly
+```
+
+## How this differs from existing tools
+
+Table diffing itself is a solved problem, and this project does not pretend
+otherwise:
+
+| Tool | What it does well | What it does not do |
+| --- | --- | --- |
+| [csv-diff](https://github.com/simonw/csv-diff) | Clean CSV/JSON row diff by key | No Excel, no totals bridge, no join/fan-out check, no mismatch diagnosis |
+| [daff](https://github.com/paulfitz/daff) | Table alignment, diffs and patches, many languages | Developer/git oriented; no totals bridge, fan-out prediction or key diagnosis |
+| [data-diff](https://github.com/datafold/data-diff) (archived 2024) / [reladiff](https://github.com/erezsh/reladiff) | Fast diffing of large tables across databases | Database/warehouse tools for engineers; not Excel/CSV files, no bridge or diagnosis |
+| [ExcelMerge](https://github.com/skanmera/ExcelMerge) / [ExcelCompare](https://github.com/na-ka-na/ExcelCompare) | Visual/CLI workbook diff | Cell diff only; no reconciliation bridge, fan-out check or key diagnosis |
+
+`why-no-match` exists for the analyst's question those tools do not answer:
+*why* don't these match — which rows, which keys, for what exact reason, and
+where did the difference in the total come from, to the unit.
+
+## Honest limits
+
+- **Choosing the key is your responsibility.** The arithmetic is exact, but
+  if you pick the wrong key column, you get exact answers about the wrong
+  comparison.
+- **Data already destroyed at the source cannot be recovered.** If Excel
+  truncated a 16-digit ID before the file reached this tool, the tool can
+  flag the damage; it cannot invent the lost digits.
+- **Cell-by-cell changes are reported for unique keys.** When a key is
+  duplicated, the tool reports the duplicates and still closes the totals
+  bridge, but does not guess which duplicate row changed.
+- **Decimals are exact** (Python `Decimal`), so bridges close to the unit.
+  Values that do not parse as numbers are counted and reported, never
+  silently treated as zero without a note.
+- Large files are loaded in memory. This is an analyst tool for files, not a
+  warehouse engine; for billion-row database diffs use reladiff.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
