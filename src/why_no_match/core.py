@@ -7,6 +7,7 @@ not, and when it does not, the reason is classified by exact rules.
 from __future__ import annotations
 
 import csv
+import re
 import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -102,18 +103,34 @@ def to_decimal(value: Any) -> Optional[Decimal]:
         return None
     if isinstance(value, (int, float, Decimal)):
         try:
-            return Decimal(str(value))
+            result = Decimal(str(value))
         except InvalidOperation:
             return None
-    text = str(value).strip().replace(",", "")
+        return result if result.is_finite() else None
+    text = str(value).strip()
     if text in {"", "-", "—"}:
         return None
     if text.endswith("%"):
-        text = text[:-1]
+        text = text[:-1].strip()
+    # Thousands separators: 1,000 / 12,345,678.90
+    if re.fullmatch(r"-?\d{1,3}(,\d{3})+(\.\d+)?", text):
+        text = text.replace(",", "")
+    # European decimal comma: 1,5 / 1.234,56 (a lone comma that is not a
+    # thousands separator is a decimal point, never silently dropped:
+    # "1,5" must read as 1.5, not 15).
+    elif re.fullmatch(r"-?\d{1,3}(\.\d{3})+,\d+", text):
+        text = text.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"-?\d+,\d+", text):
+        text = text.replace(",", ".")
+    elif "," in text:
+        return None
     try:
-        return Decimal(text)
+        result = Decimal(text)
     except InvalidOperation:
         return None
+    # Infinity/NaN are not amounts; count them as non-numeric instead of
+    # crashing or producing a meaningless bridge.
+    return result if result.is_finite() else None
 
 
 def group_rows(table: Table, key: str) -> dict[tuple[str, str], list[dict[str, Any]]]:
@@ -141,6 +158,8 @@ class Bridge:
     changed_delta: Decimal
     non_numeric_old: int = 0
     non_numeric_new: int = 0
+    missing_old: int = 0
+    missing_new: int = 0
 
     @property
     def delta(self) -> Decimal:
@@ -174,12 +193,28 @@ class JoinCheck:
     measure_column: Optional[str] = None
     measure_before: Optional[Decimal] = None
     measure_after_inner_join: Optional[Decimal] = None
+    measure_matched_before: Optional[Decimal] = None
 
     @property
     def measure_inflation(self) -> Optional[Decimal]:
+        """Net change; mixes duplication gain with unmatched-row loss."""
         if self.measure_before is None or self.measure_after_inner_join is None:
             return None
         return self.measure_after_inner_join - self.measure_before
+
+    @property
+    def duplication_effect(self) -> Optional[Decimal]:
+        """Extra measure created purely by duplicate keys on the right."""
+        if self.measure_matched_before is None or self.measure_after_inner_join is None:
+            return None
+        return self.measure_after_inner_join - self.measure_matched_before
+
+    @property
+    def disappearance_effect(self) -> Optional[Decimal]:
+        """Measure lost because left rows have no match (negative or zero)."""
+        if self.measure_before is None or self.measure_matched_before is None:
+            return None
+        return self.measure_matched_before - self.measure_before
 
 
 @dataclass
@@ -201,11 +236,17 @@ class Comparison:
 
 
 def _duplicates(groups: dict[tuple[str, str], list[dict[str, Any]]], key: str) -> dict[str, int]:
-    return {
-        display(rows[0].get(key)): len(rows)
-        for rows in groups.values()
-        if len(rows) > 1
-    }
+    dup = [(ident, rows) for ident, rows in groups.items() if len(rows) > 1]
+    labels = [display(rows[0].get(key)) for _, rows in dup]
+    out: dict[str, int] = {}
+    for (ident, rows), label in zip(dup, labels):
+        # 123 (number) and "123" (text) display identically; disambiguate
+        # instead of silently overwriting one duplicate group with the other.
+        if labels.count(label) > 1:
+            kind = {"num": "number", "str": "text", "bool": "boolean", "null": "null"}.get(ident[0], ident[0])
+            label = f"{label} ({kind})"
+        out[label] = len(rows)
+    return out
 
 
 def compare(old: Table, new: Table, key: str, amount_columns: Iterable[str] = ()) -> Comparison:
@@ -213,6 +254,11 @@ def compare(old: Table, new: Table, key: str, amount_columns: Iterable[str] = ()
         raise ValueError(f"Key column {key!r} not found in {old.path} (columns: {old.headers})")
     if key not in new.headers:
         raise ValueError(f"Key column {key!r} not found in {new.path} (columns: {new.headers})")
+    for col in amount_columns:
+        if col not in old.headers or col not in new.headers:
+            raise ValueError(
+                f"Amount column {col!r} must exist in both files "
+                f"(old columns: {old.headers}, new columns: {new.headers})")
 
     old_groups = group_rows(old, key)
     new_groups = group_rows(new, key)
@@ -272,27 +318,37 @@ def _cells_equal(a: Any, b: Any) -> bool:
     return display(a) == display(b)
 
 
-def _sum_column(rows: list[dict[str, Any]], column: str) -> tuple[Decimal, int]:
-    total, bad = Decimal(0), 0
+def _sum_column(rows: list[dict[str, Any]], column: str) -> tuple[Decimal, int, int]:
+    """(total, non-numeric count, missing/blank count).
+
+    Blank cells contribute 0 to the total but are counted separately so the
+    report can warn: an Excel formula without a cached value reads as blank,
+    and silently treating it as zero makes the bridge look exact when the
+    underlying total is unknown.
+    """
+    total, bad, missing = Decimal(0), 0, 0
     for row in rows:
-        value = to_decimal(row.get(column))
+        raw = row.get(column)
+        value = to_decimal(raw)
         if value is None:
-            if row.get(column) not in (None, ""):
+            if raw in (None, ""):
+                missing += 1
+            else:
                 bad += 1
         else:
             total += value
-    return total, bad
+    return total, bad, missing
 
 
 def _bridge(old, new, key, column, old_groups, new_groups, matched, added, removed) -> Bridge:
-    old_total, bad_old = _sum_column(old.rows, column)
-    new_total, bad_new = _sum_column(new.rows, column)
+    old_total, bad_old, miss_old = _sum_column(old.rows, column)
+    new_total, bad_new, miss_new = _sum_column(new.rows, column)
     added_total = sum((_sum_column(new_groups[i], column)[0] for i in added), Decimal(0))
     removed_total = sum((_sum_column(old_groups[i], column)[0] for i in removed), Decimal(0))
     changed_delta = Decimal(0)
     for ident in matched:
         changed_delta += _sum_column(new_groups[ident], column)[0] - _sum_column(old_groups[ident], column)[0]
-    return Bridge(column, old_total, new_total, added_total, removed_total, changed_delta, bad_old, bad_new)
+    return Bridge(column, old_total, new_total, added_total, removed_total, changed_delta, bad_old, bad_new, miss_old, miss_new)
 
 
 def join_check(left: Table, right: Table, key: str, measure_column: Optional[str] = None) -> JoinCheck:
@@ -303,12 +359,14 @@ def join_check(left: Table, right: Table, key: str, measure_column: Optional[str
     left_unmatched = sum(len(rows) for ident, rows in left_groups.items() if ident not in matched)
     right_unmatched = sum(len(rows) for ident, rows in right_groups.items() if ident not in matched)
 
-    measure_before = measure_after = None
+    measure_before = measure_after = measure_matched_before = None
     if measure_column and measure_column in left.headers:
-        measure_before, _ = _sum_column(left.rows, measure_column)
+        measure_before, _, _ = _sum_column(left.rows, measure_column)
         measure_after = Decimal(0)
+        measure_matched_before = Decimal(0)
         for ident in matched:
-            left_sum, _ = _sum_column(left_groups[ident], measure_column)
+            left_sum, _, _ = _sum_column(left_groups[ident], measure_column)
+            measure_matched_before += left_sum
             measure_after += left_sum * len(right_groups[ident])
 
     return JoinCheck(
@@ -324,6 +382,7 @@ def join_check(left: Table, right: Table, key: str, measure_column: Optional[str
         measure_column=measure_column,
         measure_before=measure_before,
         measure_after_inner_join=measure_after,
+        measure_matched_before=measure_matched_before,
     )
 
 
@@ -338,6 +397,10 @@ def _cleaned(text: str) -> str:
 def _classify(value: Any, candidate_value: Any) -> Optional[tuple[str, str]]:
     """Return (reason, detail) if candidate explains value, else None."""
     text, cand = display(value), display(candidate_value)
+    if (value is None) != (candidate_value is None) and text == cand:
+        return ("empty-vs-null",
+                "one side is an empty cell (null) and the other is empty text; "
+                "they look identical but do not match")
     if text == cand:
         # Same visible text but different identity: type difference.
         if type(value) is not type(candidate_value):
@@ -369,21 +432,63 @@ def _classify(value: Any, candidate_value: Any) -> Optional[tuple[str, str]]:
 
 
 def diagnose_unmatched(old, new, key, removed, added, old_groups, new_groups) -> list[Diagnosis]:
+    """Classify each unmatched key against near matches on the other side.
+
+    Candidate lookup is indexed by each normalisation the classifier uses,
+    so this stays near-linear instead of comparing every unmatched key
+    against every key on the other side.
+    """
     diagnoses: list[Diagnosis] = []
     for side, idents, groups, other_groups in (
         ("old", removed, old_groups, new_groups),
         ("new", added, new_groups, old_groups),
     ):
         other_values = [rows[0].get(key) for rows in other_groups.values()]
+
+        def index(fn):
+            idx: dict[Any, list[Any]] = defaultdict(list)
+            for v in other_values:
+                k = fn(v)
+                if k is not None:
+                    idx[k].append(v)
+            return idx
+
+        def decimal_key(v):
+            d = to_decimal(v)
+            return format(d.normalize(), "f") if d is not None else None
+
+        indexes = [
+            index(lambda v: display(v)),
+            index(lambda v: _cleaned(display(v))),
+            index(lambda v: display(v).strip().casefold()),
+            index(lambda v: unicodedata.normalize("NFC", display(v))),
+            index(decimal_key),
+            index(lambda v: " ".join(display(v).split())),
+        ]
+        probes = [
+            lambda v: display(v),
+            lambda v: _cleaned(display(v)),
+            lambda v: display(v).strip().casefold(),
+            lambda v: unicodedata.normalize("NFC", display(v)),
+            decimal_key,
+            lambda v: " ".join(display(v).split()),
+        ]
         for ident in sorted(idents, key=lambda i: display(groups[i][0].get(key))):
             value = groups[ident][0].get(key)
             found: Optional[Diagnosis] = None
-            for candidate in other_values:
-                result = _classify(value, candidate)
-                if result:
-                    reason, detail = result
-                    found = Diagnosis(display(value), side, reason, detail, display(candidate))
+            seen: set[int] = set()
+            for idx, probe in zip(indexes, probes):
+                if found:
                     break
+                for candidate in idx.get(probe(value), []):
+                    if id(candidate) in seen:
+                        continue
+                    seen.add(id(candidate))
+                    result = _classify(value, candidate)
+                    if result:
+                        reason, detail = result
+                        found = Diagnosis(display(value), side, reason, detail, display(candidate))
+                        break
             diagnoses.append(found or Diagnosis(
                 display(value), side, "not-present",
                 "no similar key exists on the other side; the record is genuinely absent"))

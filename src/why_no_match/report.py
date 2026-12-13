@@ -37,7 +37,10 @@ def render_text(c: Comparison, old_name: str, new_name: str) -> str:
         lines.append(f"  = new total      {_fmt(b.new_total)}   "
                      f"(delta {_fmt(b.delta)}, bridge {'closes exactly' if b.closes else 'DOES NOT CLOSE'})")
         if b.non_numeric_old or b.non_numeric_new:
-            lines.append(f"  non-numeric cells ignored: old={b.non_numeric_old}, new={b.non_numeric_new}")
+            lines.append(f"  WARNING non-numeric amount cells ignored: old={b.non_numeric_old}, new={b.non_numeric_new}")
+        if b.missing_old or b.missing_new:
+            lines.append(f"  WARNING blank/missing amount cells counted as 0: old={b.missing_old}, new={b.missing_new} "
+                         f"(totals may be unreliable, e.g. Excel formulas without cached values)")
 
     if c.changed:
         lines.append("")
@@ -67,7 +70,9 @@ def render_text(c: Comparison, old_name: str, new_name: str) -> str:
         if j.measure_column and j.measure_before is not None:
             lines.append(f"  sum of '{j.measure_column}' before join: {_fmt(j.measure_before)}; "
                          f"after inner join: {_fmt(j.measure_after_inner_join)}; "
-                         f"inflation: {_fmt(j.measure_inflation)}")
+                         f"net change: {_fmt(j.measure_inflation)}")
+            lines.append(f"    of which duplication effect (duplicate keys): {_fmt(j.duplication_effect)}; "
+                         f"disappearance effect (unmatched left rows): {_fmt(j.disappearance_effect)}")
     return "\n".join(lines) + "\n"
 
 

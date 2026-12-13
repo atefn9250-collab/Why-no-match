@@ -10,6 +10,16 @@ from .core import compare, fixed_key_suggestions, read_table
 from .report import render_html, render_markdown, render_text
 
 
+def _csv_safe(value: str) -> str:
+    """Neutralise spreadsheet formula injection in exported keys.
+
+    A key like "=2+5" or "@SUM(A1:A9)" must open as text, not execute.
+    """
+    if value[:1] in {"=", "+", "-", "@", "\t", "\r"}:
+        return "'" + value
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="why-no-match",
@@ -34,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
         old = read_table(args.old, sheet=args.sheet_old)
         new = read_table(args.new, sheet=args.sheet_new)
         result = compare(old, new, key=args.key, amount_columns=args.amount)
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, FileNotFoundError, ArithmeticError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
@@ -51,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
         with Path(args.fixed_keys).open("w", newline="", encoding="utf-8") as fh:
             writer = csv.DictWriter(fh, fieldnames=["side", "original_key", "suggested_key", "reason"])
             writer.writeheader()
-            writer.writerows(suggestions)
+            writer.writerows({k: _csv_safe(str(v)) for k, v in row.items()} for row in suggestions)
 
     # Exit 1 when the files do not fully match, so scripts and CI can gate on it.
     clean = not (result.added_keys or result.removed_keys or result.changed
