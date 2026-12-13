@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "why-no-match"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Deterministic reconciliation for Excel/CSV files: explain exactly why rows, keys and totals do not match"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -32,3 +32,6 @@ Repository = "https://github.com/atefn9250-collab/why-no-match"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.dynamic]
+version = { attr = "why_no_match.__version__" }

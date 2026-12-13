@@ -30,9 +30,11 @@ Given an old and a new file and the key column they share, it reports:
    Unicode code point — NBSP, zero-width space, BOM…), case difference,
    number stored as text, leading zeros, different Unicode normalization,
    repeated internal whitespace, or genuinely not present.
-5. **Reports** — terminal output, Markdown and HTML reports, and an optional
-   CSV of suggested key fixes. Exit code `1` when files differ, so scripts
-   and CI can gate on it.
+5. **Reports** — an executive summary first, then capped detail in the
+   terminal, Markdown or HTML; a full tabular diff CSV (`--diffs`) and
+   suggested key fixes (`--fixed-keys`) for working on the result. Exit
+   code `1` when files differ (including column changes), `2` on error,
+   so scripts and CI can gate on it.
 
 ## Example
 
@@ -40,6 +42,9 @@ Given an old and a new file and the key column they share, it reports:
 $ why-no-match orders_old.csv orders_new.csv --key order_id --amount amount
 Why don't these match?  orders_old.csv  vs  orders_new.csv  (key: order_id)
 ========================================================================
+Summary:
+  files differ: 2 matched, 2 added, 2 removed, 1 changed cells
+  'amount' total 2,550 -> 3,200 (delta 650)
 Rows: 4 -> 4
 Matched keys: 2   Added keys: 2   Removed keys: 2   Changed cells: 1
 
@@ -59,23 +64,24 @@ Why unmatched keys did not match:
   ...
 ```
 
-And the fan-out check, before a merge silently inflates a measure:
+And the fan-out check, before a merge silently inflates a measure
+(every `--amount` column is measured, with the duplication gain separated
+from the loss of unmatched rows):
 
 ```console
-$ why-no-match orders_by_customer.csv customers.csv --key customer --amount amount
-...
 Join preflight (old JOIN new on key):
   inner join would produce 11 rows from 6 x 6 input rows
-  sum of 'amount' before join: 4,230; after inner join: 6,830; inflation: 2,600
+  sum of 'amount' before join: 4,230; after inner join: 6,830; net change: 2,600
+    of which duplication effect (duplicate keys): 3,600; disappearance effect (unmatched left rows): -1,000
 ```
 
 The example files are in [`examples/`](examples/).
 
 ## Install
 
+Not on PyPI yet — install from source:
+
 ```bash
-pip install why-no-match        # once published to PyPI
-# or from source:
 git clone https://github.com/atefn9250-collab/why-no-match
 cd why-no-match && pip install .
 ```
@@ -87,9 +93,11 @@ never leaves your machine.
 ## Usage
 
 ```bash
-why-no-match OLD NEW --key COLUMN [--amount COLUMN ...]
+why-no-match OLD NEW --key COLUMN [--key COLUMN ...]   # composite keys
+             [--amount COLUMN ...] [--tolerance 0.01]
+             [--encoding utf-16] [--limit 50] [--summary]
              [--report report.md] [--html report.html]
-             [--fixed-keys fixes.csv]
+             [--diffs diffs.csv] [--fixed-keys fixes.csv]
              [--sheet-old NAME] [--sheet-new NAME]
 ```
 
@@ -119,6 +127,21 @@ otherwise:
 *why* don't these match — which rows, which keys, for what exact reason, and
 where did the difference in the total come from, to the unit.
 
+## Amount formats it reads
+
+Plain and signed numbers; thousands separators (`1,000`, `1_000`);
+European decimal comma (`1,5` = 1.5, `1.234,56`); accounting negatives
+(`(500)` = -500); currency symbols and codes (`$1,000`, `1000 EGP`);
+percentages as fractions (`12%` = 0.12, as Excel stores them);
+Arabic-Indic digits (`٥٠٠` = 500); Unicode minus. Anything else is
+counted and warned about, never silently treated as zero. Note `1,234`
+reads as 1234 (thousands), the common business-file convention.
+
+Files are read strictly: duplicate column names, rows wider or narrower
+than the header, and unclosed CSV quotes are errors, not silently dropped
+data. UTF-8, UTF-16/32 and cp1252/Latin-1 encodings are auto-detected
+(`--encoding` overrides). Reports never overwrite an input file.
+
 ## Honest limits
 
 - **Choosing the key is your responsibility.** The arithmetic is exact, but
@@ -135,6 +158,8 @@ where did the difference in the total come from, to the unit.
   silently treated as zero without a note.
 - Large files are loaded in memory. This is an analyst tool for files, not a
   warehouse engine; for billion-row database diffs use reladiff.
+- It is a command-line tool: you need Python installed. There is no
+  standalone executable or web UI yet.
 
 ## Development
 
