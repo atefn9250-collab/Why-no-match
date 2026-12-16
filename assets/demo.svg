@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="540" viewBox="0 0 980 540" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+<rect width="980" height="540" rx="14" fill="#0d1117"/>
+<circle cx="28" cy="26" r="7" fill="#f85149"/><circle cx="54" cy="26" r="7" fill="#d29922"/><circle cx="80" cy="26" r="7" fill="#3fb950"/>
+<text x="490" y="32" fill="#8b949e" font-size="15" text-anchor="middle">why-no-match — reconciliation demo</text>
+<text x="34" y="78" fill="#7ee787" font-size="19" xml:space="preserve">$ why-no-match orders_old.csv orders_new.csv --key order_id --amount amount</text>
+<text x="34" y="138" fill="#e6edf3" font-size="19" xml:space="preserve">Summary: 2 matched, 2 added, 2 removed, 1 changed cell</text>
+<text x="34" y="168" fill="#e6edf3" font-size="19" xml:space="preserve">&#x27;amount&#x27; total 2,550 -&gt; 3,200  (delta 650)</text>
+<text x="34" y="228" fill="#79c0ff" font-size="19" xml:space="preserve">Totals bridge for &#x27;amount&#x27;:</text>
+<text x="34" y="258" fill="#e6edf3" font-size="19" xml:space="preserve">  old total        2,550</text>
+<text x="34" y="288" fill="#3fb950" font-size="19" xml:space="preserve">  + added rows     1,650</text>
+<text x="34" y="318" fill="#f85149" font-size="19" xml:space="preserve">  - removed rows   1,050</text>
+<text x="34" y="348" fill="#d29922" font-size="19" xml:space="preserve">  + changed rows      50</text>
+<text x="34" y="378" fill="#e6edf3" font-size="19" xml:space="preserve">  = new total      3,200   (bridge closes exactly)</text>
+<text x="34" y="438" fill="#79c0ff" font-size="19" xml:space="preserve">Why unmatched keys did not match:</text>
+<text x="34" y="468" fill="#ffa657" font-size="19" xml:space="preserve">  &#x27;A-3&#x27; vs &#x27;A-3 &#x27;  -&gt;  trailing whitespace</text>
+<text x="34" y="498" fill="#ffa657" font-size="19" xml:space="preserve">  &#x27;A-4&#x27;            -&gt;  genuinely not present</text>
+</svg>

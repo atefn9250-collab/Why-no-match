@@ -1,5 +1,8 @@
 # why-no-match
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
+
 **Sales says 1,200 active accounts. Finance says 980. The meeting spends forty
 minutes on whose number is real.**
 
@@ -12,6 +15,8 @@ cannot be read exactly, it errors or warns instead of guessing.
 
 Built for data and business analysts who live in Excel, Power Query and
 Power BI, in any industry and any country.
+
+![why-no-match demo: totals bridge closing exactly and unmatched-key diagnosis](assets/demo.svg)
 
 ## What it does
 
@@ -198,6 +203,11 @@ data. UTF-8, UTF-16/32 and cp1252/Latin-1 encodings are auto-detected
 pip install -e ".[dev]"
 pytest
 ```
+
+## Quality
+
+120 unit and regression tests, a 180-case stress suite, and the audit
+reports behind the current release live in [`docs/audits/`](docs/audits/).
 
 ## License
 
