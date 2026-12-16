@@ -95,3 +95,218 @@ def test_diagnosis_scales():
     result = compare(old, new, key="id", amount_columns=["amount"])
     assert len(result.diagnoses) == 3000
     assert time.time() - start < 5
+
+
+def test_coinciding_totals_no_matched_keys_warns():
+    # External feedback (Francois, iLands): same rows under different
+    # keys give delta 0 and an exactly closing bridge, which a skimming
+    # reader can mistake for agreement.
+    from why_no_match.report import render_markdown, render_text
+    old = table([{"id": "K01", "amount": "1,234.50"},
+                 {"id": "K02", "amount": 10}])
+    new = table([{"id": 1, "amount": 1234.5},
+                 {"id": 2, "amount": 10}])
+    result = compare(old, new, key="id", amount_columns=["amount"])
+    assert result.matched_keys == []
+    assert result.bridges[0].delta == 0
+    for rendered in (render_text(result, "old", "new"),
+                     render_markdown(result, "old", "new")):
+        assert "WARNING totals coincide" in rendered
+        assert "no keys matched" in rendered
+        assert "arithmetic, not evidence" in rendered
+
+
+def test_coinciding_totals_warning_stays_quiet_when_most_keys_match():
+    from why_no_match.report import render_text
+    rows = [{"id": f"K{i}", "amount": 10} for i in range(9)]
+    old = table(rows + [{"id": "gone", "amount": 10}])
+    new = table(rows + [{"id": "extra", "amount": 10}])
+    result = compare(old, new, key="id", amount_columns=["amount"])
+    assert result.bridges[0].delta == 0
+    assert "totals coincide" not in render_text(result, "old", "new")
+    identical = compare(old, old, key="id", amount_columns=["amount"])
+    assert "totals coincide" not in render_text(identical, "old", "new")
+
+
+# --- audit 2026-12-16 evening: ten confirmed defects -----------------------
+
+def test_extra_visible_sheet_warns_and_blocks_clean_match(tmp_path):
+    from openpyxl import Workbook
+    from why_no_match import read_table
+    wb = Workbook(); ws = wb.active; ws.title = "First"
+    ws.append(["id", "amount"]); ws.append(["a", 1])
+    ws2 = wb.create_sheet("Second")
+    ws2.append(["id", "amount"]); ws2.append(["b", 999])
+    two = tmp_path / "two.xlsx"; wb.save(two)
+    wb = Workbook(); ws = wb.active; ws.title = "First"
+    ws.append(["id", "amount"]); ws.append(["a", 1])
+    one = tmp_path / "one.xlsx"; wb.save(one)
+    result = compare(read_table(two), read_table(one), key="id",
+                     amount_columns=["amount"])
+    assert not result.is_clean
+    assert any("Second" in w and "not read" in w for w in result.warnings)
+    # Explicit sheet choice warns about the rest too.
+    explicit = read_table(two, sheet="Second")
+    assert any("First" in w and "not read" in w for w in explicit.warnings)
+
+
+def test_uncached_formula_warns_and_blocks_clean_match(tmp_path):
+    from openpyxl import Workbook
+    from why_no_match import read_table
+    wb = Workbook(); ws = wb.active
+    ws.append(["id", "amount"]); ws.append(["a", "=1+2"])
+    formula = tmp_path / "formula.xlsx"; wb.save(formula)
+    wb = Workbook(); ws = wb.active
+    ws.append(["id", "amount"]); ws.append(["a", None])
+    blank = tmp_path / "blank.xlsx"; wb.save(blank)
+    result = compare(read_table(formula), read_table(blank), key="id")
+    assert not result.is_clean
+    assert any("formula" in w and "no cached value" in w
+               for w in result.warnings)
+
+
+def test_tolerance_aggregate_delta_warns_and_verdict_qualified():
+    from decimal import Decimal
+    from why_no_match.report import render_text
+    old = table([{"id": i, "amount": 100} for i in range(100)])
+    new = table([{"id": i, "amount": "100.01"} for i in range(100)])
+    result = compare(old, new, key="id", amount_columns=["amount"],
+                     tolerance=Decimal("0.01"))
+    assert result.changed == []
+    assert result.bridges[0].delta == 1
+    assert not result.is_clean
+    assert any("per-cell" in w and "more than the tolerance" in w
+               for w in result.warnings)
+    # Within tolerance in aggregate too: clean, but verdict is qualified.
+    small = compare(table([{"id": 1, "amount": 100}]),
+                    table([{"id": 1, "amount": "100.01"}]),
+                    key="id", amount_columns=["amount"],
+                    tolerance=Decimal("0.01"))
+    assert small.is_clean
+    assert "files match within tolerance" in render_text(small, "o", "n")
+
+
+def test_amount_only_in_new_does_not_claim_join_measured():
+    old = Table("old", ["id"], [{"id": "a"}])
+    result = compare(old, table([{"id": "a", "amount": 9}]),
+                     key="id", amount_columns=["amount"])
+    assert any("no join preflight measure" in w for w in result.warnings)
+    assert not any("still measured" in w for w in result.warnings)
+    assert result.join_check.measures == []
+    # Only in old: join preflight really is measured.
+    old_only = compare(table([{"id": "a", "amount": 9}]), old,
+                       key="id", amount_columns=["amount"])
+    assert any("still measured" in w for w in old_only.warnings)
+    assert old_only.join_check.measures
+
+
+def test_fixed_key_suggestion_colliding_with_existing_key_notes():
+    from why_no_match.core import fixed_key_suggestions
+    old = Table("o", ["id"], [{"id": "A-1"}, {"id": "A-1 "}])
+    new = Table("n", ["id"], [{"id": "A-1"}])
+    sugg = fixed_key_suggestions(compare(old, new, key="id"))
+    assert sugg and sugg[0]["suggested_key"] == "A-1"
+    assert "already exists in the old file" in sugg[0]["note"]
+    assert "duplicate" in sugg[0]["note"]
+
+
+def test_duplicate_group_change_visible_everywhere():
+    import json
+    from why_no_match.core import diff_rows
+    from why_no_match.report import render_html, render_markdown, render_text
+    old = Table("o", ["id", "v"], [{"id": 1, "v": 2}, {"id": 1, "v": 3}])
+    new = Table("n", ["id", "v"], [{"id": 1, "v": 99}, {"id": 1, "v": 3}])
+    result = compare(old, new, key="id")
+    assert result.changed == []
+    assert len(result.duplicate_group_changes) == 1
+    change = result.duplicate_group_changes[0]
+    assert change.old_values == ("2", "3")
+    assert change.new_values == ("3", "99")
+    for rendered in (render_text(result, "o", "n"),
+                     render_markdown(result, "o", "n"),
+                     render_html(result, "o", "n")):
+        assert "duplicate-key group" in rendered.lower()
+        assert "99" in rendered
+    rows = [d for d in diff_rows(result)
+            if d["type"] == "duplicate-group-changed"]
+    assert len(rows) == 1
+    assert json.loads(rows[0]["old_value"]) == ["2", "3"]
+    assert json.loads(rows[0]["new_value"]) == ["3", "99"]
+
+
+def test_same_label_keys_disambiguated_and_order_deterministic():
+    import os
+    import subprocess
+    import sys
+    old = Table("o", ["id", "v"], [
+        {"id": 123, "v": 1}, {"id": "123", "v": 1},
+        {"id": None, "v": 1}, {"id": "", "v": 1},
+        {"id": True, "v": 1}, {"id": "True", "v": 1}])
+    new = Table("n", ["id", "v"], [
+        {"id": 123, "v": 2}, {"id": "123", "v": 2},
+        {"id": None, "v": 2}, {"id": "", "v": 2},
+        {"id": True, "v": 2}, {"id": "True", "v": 2}])
+    result = compare(old, new, key="id")
+    labels = [c.key for c in result.changed]
+    assert len(labels) == len(set(labels)) == 6
+    assert "123 (number)" in labels and "123 (text)" in labels
+    assert "<blank> (null)" in labels and "<blank> (text)" in labels
+    assert "True (boolean)" in labels and "True (text)" in labels
+    code = (
+        "from why_no_match.core import Table, compare\n"
+        "rows=[{'id':k,'v':1} for k in (123,'123',None,'',True,'True')]\n"
+        "rows2=[{'id':k,'v':2} for k in (123,'123',None,'',True,'True')]\n"
+        "r=compare(Table('o',['id','v'],rows),Table('n',['id','v'],rows2),'id')\n"
+        "print([c.key for c in r.changed])\n")
+    outputs = []
+    for seed in ("0", "1", "42"):
+        env = dict(os.environ, PYTHONHASHSEED=seed,
+                   PYTHONPATH="src")
+        outputs.append(subprocess.check_output(
+            [sys.executable, "-c", code], env=env, text=True,
+            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    assert len(set(outputs)) == 1
+
+
+def test_huge_totals_displayed_exactly():
+    from decimal import Decimal
+    from why_no_match.report import _fmt, render_text
+    old = table([{"id": 1, "amount": 10 ** 19}])
+    new = table([{"id": 1, "amount": 10 ** 19 + 1}])
+    text = render_text(compare(old, new, key="id",
+                               amount_columns=["amount"]), "o", "n")
+    assert "10,000,000,000,000,000,001" in text
+    assert "1.000000e+19" not in text
+    # Absurd magnitudes are marked as rounded, never silently.
+    assert _fmt(Decimal("1e100")).startswith("≈")
+    assert "rounded" in _fmt(Decimal("1e100"))
+
+
+def test_currency_marker_is_part_of_the_value():
+    from decimal import Decimal
+    from why_no_match.core import fixed_key_suggestions
+    plain = compare(table([{"id": 1, "amount": "$100"}]),
+                    table([{"id": 1, "amount": 100}]),
+                    key="id", amount_columns=["amount"])
+    assert plain.changed and not plain.is_clean
+    swapped = compare(table([{"id": 1, "amount": "$100"}]),
+                      table([{"id": 1, "amount": "€100"}]),
+                      key="id", amount_columns=["amount"],
+                      tolerance=Decimal("0.01"))
+    assert swapped.changed and not swapped.is_clean
+    as_key = compare(Table("o", ["id"], [{"id": "$100"}]),
+                     Table("n", ["id"], [{"id": 100}]), key="id")
+    assert {d.reason for d in as_key.diagnoses} == {"currency-difference"}
+    assert fixed_key_suggestions(as_key) == []
+
+
+def test_composite_diagnosis_names_every_differing_component():
+    old = Table("o", ["branch", "invoice"],
+                [{"branch": "Cairo ", "invoice": "INV-1 "}])
+    new = Table("n", ["branch", "invoice"],
+                [{"branch": "Cairo", "invoice": "INV-1"}])
+    result = compare(old, new, key=["branch", "invoice"])
+    diagnosis = result.diagnoses[0]
+    assert diagnosis.candidate == "Cairo | INV-1"
+    assert "'branch'" in diagnosis.detail
+    assert "'invoice'" in diagnosis.detail

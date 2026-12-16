@@ -17,16 +17,23 @@ DEFAULT_LIMIT = 50
 
 
 def _fmt(value: Optional[Decimal]) -> str:
+    """Exact display: every figure can be checked by hand.
+
+    Only absurd magnitudes (exact text over 72 characters) fall back to
+    scientific notation, marked with ≈ and the exact digit count so the
+    rounding is never silent.
+    """
     if value is None:
         return "-"
     if value == 0:
         return "0"
-    if abs(value.adjusted()) > 18:
-        return format(value, ".6e")
     text = format(value, ",f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
-    return text
+    if len(text) <= 72:
+        return text
+    digits = len(value.as_tuple().digits)
+    return f"≈{format(value, '.12e')} (rounded; exact value has {digits} digits)"
 
 
 _CONTROL = {chr(c) for c in range(0x20)} - {"\n", "\t"}
@@ -49,6 +56,14 @@ def _safe(text: str, limit: int = 200) -> str:
     return text
 
 
+def _group_values(values: tuple) -> str:
+    shown = [_safe(v, 60) for v in values[:10]]
+    text = "[" + ", ".join(repr(v) for v in shown)
+    if len(values) > 10:
+        text += f", and {len(values) - 10} more"
+    return text + "]"
+
+
 def _capped(items: list, limit: int) -> tuple[list, int]:
     if limit < 0:
         raise ValueError("limit must be >= 0 (0 means no cap)")
@@ -58,17 +73,43 @@ def _capped(items: list, limit: int) -> tuple[list, int]:
 
 
 def _summary_lines(c: Comparison) -> list[str]:
-    verdict = "files match" if c.is_clean else "files differ"
+    if c.is_clean and c.tolerance is not None:
+        # A tolerance verdict is never an unqualified match: per-cell
+        # differences up to the tolerance were counted as equal.
+        verdict = f"files match within tolerance {_fmt(c.tolerance)}"
+    elif c.is_clean:
+        verdict = "files match"
+    else:
+        verdict = "files differ"
     lines = [
         "Summary:",
         f"  {verdict}: {len(c.matched_keys)} matched, {len(c.added_keys)} added, "
         f"{len(c.removed_keys)} removed, {len(c.changed)} changed cells",
     ]
+    if c.duplicate_group_changes:
+        lines.append(
+            f"  {len(c.duplicate_group_changes)} duplicate-key group "
+            f"change(s): values inside duplicated keys differ "
+            f"(reported as group multisets, not single rows)")
     for b in c.bridges:
         mixed = (f"  WARNING mixed currencies ({', '.join(b.currencies)}): "
                  f"totals are not one unit" if b.mixed_currency else "")
         lines.append(f"  '{b.column}' total {_fmt(b.old_total)} -> {_fmt(b.new_total)} "
                      f"(delta {_fmt(b.delta)}){mixed}")
+        # Coinciding totals must not read as agreement when few keys
+        # actually matched: the same rows under different keys (or a
+        # missing row cancelling an extra one) also give delta 0.
+        matched = len(c.matched_keys)
+        larger_side = max(matched + len(c.removed_keys),
+                          matched + len(c.added_keys))
+        if (b.delta == 0 and (c.added_keys or c.removed_keys)
+                and larger_side and matched * 2 < larger_side):
+            matched_text = ("no keys matched" if matched == 0 else
+                            f"only {matched} of {larger_side} keys matched")
+            lines.append(
+                f"  WARNING totals coincide for '{b.column}' (delta 0), but "
+                f"{matched_text}; the agreement is arithmetic, not evidence "
+                f"the files match")
     if c.columns_added or c.columns_removed:
         def cap(cols):
             shown = ", ".join(_safe(x, 60) for x in cols[:10])
@@ -152,6 +193,18 @@ def render_text(c: Comparison, old_name: str, new_name: str,
             lines.append(f"  {_safe(ch.key)}  {_safe(ch.column)}: {_safe(display(ch.old))!r} -> {_safe(display(ch.new))!r}")
         if omitted:
             lines.append(f"  ... and {omitted} more changed cells "
+                         f"(raise --limit or export --diffs for the full list)")
+    if c.duplicate_group_changes:
+        shown, omitted = _capped(c.duplicate_group_changes, limit)
+        lines.append("")
+        lines.append("Duplicate-key group changes (key, column, old values -> new values; "
+                     "rows inside a group are not paired):")
+        for change in shown:
+            lines.append(f"  {_safe(change.key)}  {_safe(change.column)}: "
+                         f"{_group_values(change.old_values)} -> "
+                         f"{_group_values(change.new_values)}")
+        if omitted:
+            lines.append(f"  ... and {omitted} more duplicate-key group changes "
                          f"(raise --limit or export --diffs for the full list)")
     for label, keys in (("Added", c.added_keys), ("Removed", c.removed_keys)):
         if keys:
@@ -242,6 +295,19 @@ def render_markdown(c: Comparison, old_name: str, new_name: str,
                          f"{_md(display(ch.new))} |")
         if omitted:
             lines.append(f"\n... and {omitted} more changed cells.")
+    if not summary_only and c.duplicate_group_changes:
+        shown, omitted = _capped(c.duplicate_group_changes, limit)
+        lines += ["", "## Duplicate-key group changes", "",
+                  "Values inside duplicated keys, as sorted multisets; "
+                  "rows inside a group are not paired.", "",
+                  "| key | column | old values | new values |",
+                  "| --- | --- | --- | --- |"]
+        for change in shown:
+            lines.append(f"| {_md(change.key)} | {_md(change.column)} | "
+                         f"{_md(_group_values(change.old_values))} | "
+                         f"{_md(_group_values(change.new_values))} |")
+        if omitted:
+            lines.append(f"\n... and {omitted} more duplicate-key group changes.")
     if not summary_only and c.diagnoses:
         shown, omitted = _capped(c.diagnoses, limit)
         lines += ["", "## Why unmatched keys did not match", "",
@@ -338,6 +404,21 @@ def render_html(c: Comparison, old_name: str, new_name: str,
                      "<th>old</th><th>new</th></tr>" + rows + "</table>")
         if omitted:
             parts.append(f"<p>... and {omitted} more changed cells.</p>")
+    if not summary_only and c.duplicate_group_changes:
+        shown, omitted = _capped(c.duplicate_group_changes, limit)
+        rows = "".join(
+            f"<tr><td>{esc(change.key)}</td><td>{esc(change.column)}</td>"
+            f"<td>{esc(_group_values(change.old_values))}</td>"
+            f"<td>{esc(_group_values(change.new_values))}</td></tr>"
+            for change in shown)
+        parts.append("<h2>Duplicate-key group changes</h2>"
+                     "<p>Values inside duplicated keys, as sorted multisets; "
+                     "rows inside a group are not paired.</p>"
+                     "<table><tr><th>key</th><th>column</th>"
+                     "<th>old values</th><th>new values</th></tr>"
+                     + rows + "</table>")
+        if omitted:
+            parts.append(f"<p>... and {omitted} more duplicate-key group changes.</p>")
     if not summary_only and c.diagnoses:
         shown, omitted = _capped(c.diagnoses, limit)
         rows = "".join(f"<tr><td>{esc(d.side)}</td><td>{esc(_safe(d.key))}</td>"

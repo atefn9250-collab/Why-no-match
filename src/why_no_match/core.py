@@ -229,10 +229,14 @@ def read_table(path: str | Path, sheet: Optional[str] = None,
                 wb.close()
                 raise ValueError(f"{p} has no visible sheet (sheets: {_short_list(wb.sheetnames)})")
             ws = wb[visible[0]]
-            hidden = [t for t in wb.sheetnames if t not in visible]
-            if hidden:
-                warnings.append(f"{p.name}: read first visible sheet {visible[0]!r}; "
-                                f"hidden sheet(s) not read: {_short_list(hidden)}")
+        # Only one sheet is ever read, so every other sheet — visible or
+        # hidden, chosen explicitly or by default — is named in a warning.
+        # Silently ignoring a visible sheet can produce a false match.
+        others = [f"{t!r} ({wb[t].sheet_state})" for t in wb.sheetnames
+                  if t != ws.title]
+        if others:
+            warnings.append(f"{p.name}: read sheet {ws.title!r} only; "
+                            f"other sheet(s) not read: {_short_list(others)}")
         # A lying <dimension> element must not truncate the sheet.
         try:
             ws.reset_dimensions()
@@ -245,14 +249,46 @@ def read_table(path: str | Path, sheet: Optional[str] = None,
                 f"cell of each merge holds a value, the rest read as blank")
         currency_formats: set[str] = set()
         hyperlinks = 0
+        cached_coords: set[str] = set()
         for row_cells in ws.iter_rows():
             for cell in row_cells:
+                if cell.value is not None:
+                    cached_coords.add(cell.coordinate)
                 fmt = cell.number_format or ""
                 for sym in ("$", "€", "£", "¥", "₹"):
                     if sym in fmt:
                         currency_formats.add(sym)
                 if cell.hyperlink is not None:
                     hyperlinks += 1
+        # data_only=True cannot distinguish a blank cell from a formula
+        # with no cached value (the usual state of script-generated
+        # files). A second, read-only pass over the same sheet finds
+        # formula cells; any without a cached value is unknown, not
+        # blank, and must warn instead of matching a blank cleanly.
+        try:
+            formula_wb = load_workbook(p, read_only=True, data_only=False)
+            try:
+                formula_ws = formula_wb[ws.title]
+                try:
+                    formula_ws.reset_dimensions()
+                except Exception:
+                    pass
+                uncached_formulas = sum(
+                    1 for row_cells in formula_ws.iter_rows()
+                    for cell in row_cells
+                    if cell.data_type == "f"
+                    and cell.coordinate not in cached_coords)
+            finally:
+                formula_wb.close()
+        except Exception as exc:
+            wb.close()
+            raise ValueError(f"Cannot read workbook {p}: {type(exc).__name__}: {exc}") from exc
+        if uncached_formulas:
+            warnings.append(
+                f"{p.name}: {uncached_formulas} formula cell(s) in sheet "
+                f"{ws.title!r} have no cached value; their values are "
+                f"unknown and read as blank (open and save the file in "
+                f"Excel/LibreOffice to cache formula results)")
         if currency_formats:
             warnings.append(
                 f"{p.name}: Excel number formats carry currency symbol(s) "
@@ -559,12 +595,61 @@ def _key_label(row: dict[str, Any], cols: list[str]) -> str:
                       for c in cols)
 
 
+_TYPE_NAMES = {"num": "number", "str": "text", "bool": "boolean",
+               "null": "null", "date": "date", "bytes": "bytes"}
+
+
+def _label_map(*group_dicts: dict[tuple, list[dict[str, Any]]],
+               cols: list[str]) -> dict[tuple, str]:
+    """Key labels for every identity in the given groups.
+
+    When distinct identities share one display label (123 the number vs
+    "123" the text, None vs "", True vs "True"), the label gains a type
+    suffix so reports never show two different keys identically.
+    """
+    base: dict[tuple, str] = {}
+    for groups in group_dicts:
+        for ident, rows in groups.items():
+            base.setdefault(ident, _key_label(rows[0], cols))
+    counts: dict[str, int] = {}
+    for label in base.values():
+        counts[label] = counts.get(label, 0) + 1
+    out: dict[tuple, str] = {}
+    for ident, label in base.items():
+        if counts[label] > 1:
+            types = ", ".join(_TYPE_NAMES.get(part[0], part[0]) for part in ident)
+            out[ident] = f"{label} ({types})" if label else f"<blank> ({types})"
+        else:
+            out[ident] = label
+    return out
+
+
+def _ident_sort_key(labels: dict[tuple, str], ident: tuple):
+    """Deterministic ordering: label first, then the identity itself, so
+    output never depends on set/hash iteration order."""
+    return (labels[ident], ident)
+
+
 @dataclass
 class CellChange:
     key: str
     column: str
     old: Any
     new: Any
+
+
+@dataclass
+class DuplicateGroupChange:
+    """A value-multiset difference inside a duplicated key group.
+
+    Rows inside a duplicate group cannot be paired honestly, so the
+    change is reported as the group's values on each side (sorted),
+    never attributed to one row.
+    """
+    key: str
+    column: str
+    old_values: tuple[str, ...]
+    new_values: tuple[str, ...]
 
 
 @dataclass
@@ -695,30 +780,30 @@ class Comparison:
     added_rows: list[dict[str, Any]] = field(default_factory=list)
     removed_rows: list[dict[str, Any]] = field(default_factory=list)
     tolerance: Optional[Decimal] = None
+    duplicate_group_changes: list[DuplicateGroupChange] = field(default_factory=list)
+    # Disambiguated key labels present on each side, and the label of
+    # each added/removed row (parallel to added_rows/removed_rows).
+    key_labels_old: list[str] = field(default_factory=list)
+    key_labels_new: list[str] = field(default_factory=list)
+    added_row_labels: list[str] = field(default_factory=list)
+    removed_row_labels: list[str] = field(default_factory=list)
 
     @property
     def is_clean(self) -> bool:
         return not (self.added_keys or self.removed_keys or self.changed
                     or self.duplicate_keys_old or self.duplicate_keys_new
+                    or self.duplicate_group_changes
                     or self.columns_added or self.columns_removed
                     or self.warnings)
 
 
-def _duplicates(groups: dict[tuple, list[dict[str, Any]]], cols: list[str]) -> dict[str, int]:
+def _duplicates(groups: dict[tuple, list[dict[str, Any]]], cols: list[str],
+                labels: Optional[dict[tuple, str]] = None) -> dict[str, int]:
+    if labels is None:
+        labels = _label_map(groups, cols=cols)
     dup = [(ident, rows) for ident, rows in groups.items() if len(rows) > 1]
-    labels = [_key_label(rows[0], cols) for _, rows in dup]
-    label_counts: dict[str, int] = {}
-    for label in labels:
-        label_counts[label] = label_counts.get(label, 0) + 1
-    out: dict[str, int] = {}
-    for (ident, rows), label in zip(dup, labels):
-        if label_counts[label] > 1:
-            kinds = {"num": "number", "str": "text", "bool": "boolean",
-                     "null": "null", "date": "date"}
-            suffix = ", ".join(kinds.get(part[0], part[0]) for part in ident)
-            label = f"{label} ({suffix})"
-        out[label] = len(rows)
-    return out
+    dup.sort(key=lambda item: _ident_sort_key(labels, item[0]))
+    return {labels[ident]: len(rows) for ident, rows in dup}
 
 
 def _require_column(table: Table, column: str, kind: str) -> None:
@@ -779,37 +864,59 @@ def compare(old: Table, new: Table, key: KeyArg,
     added = new_keys - old_keys
     removed = old_keys - new_keys
 
-    # Key labels are built once and reused for sorting, the key lists and
-    # changed-cell records instead of being rebuilt per use.
-    old_labels = {i: _key_label(rows[0], cols) for i, rows in old_groups.items()}
-    new_labels = {i: _key_label(rows[0], cols) for i, rows in new_groups.items()}
+    # One label map for both sides: distinct identities that display
+    # identically gain a type suffix, and every ordering below sorts by
+    # (label, identity) so output is hash-seed independent.
+    labels = _label_map(old_groups, new_groups, cols=cols)
+
+    def ordered(idents):
+        return sorted(idents, key=lambda i: _ident_sort_key(labels, i))
 
     common_columns = [c for c in old.headers if c in new.headers and c not in cols]
     changed: list[CellChange] = []
-    for ident in sorted(matched, key=old_labels.__getitem__):
+    for ident in ordered(matched):
         old_rows, new_rows = old_groups[ident], new_groups[ident]
         if len(old_rows) != 1 or len(new_rows) != 1:
             continue
         for col in common_columns:
             ov, nv = old_rows[0].get(col), new_rows[0].get(col)
             if not _cells_equal(ov, nv, tolerance):
-                changed.append(CellChange(old_labels[ident], col, ov, nv))
+                changed.append(CellChange(labels[ident], col, ov, nv))
+    duplicate_group_changes = _duplicate_group_changes(
+        matched, old_groups, new_groups, common_columns, labels, tolerance)
 
     bridges = [_bridge(col, old_groups, new_groups, matched, added, removed)
                for col in bridge_columns]
-    diagnoses = diagnose_unmatched(old, new, cols, removed, added, old_groups, new_groups)
+    diagnoses = diagnose_unmatched(old, new, cols, removed, added, old_groups,
+                                   new_groups, labels=labels)
     join = join_check(old, new, cols,
                       [c for c in amount_columns if c in old.headers],
-                      _left_groups=old_groups, _right_groups=new_groups)
+                      _left_groups=old_groups, _right_groups=new_groups,
+                      _labels=labels)
 
     warnings = list(old.warnings) + list(new.warnings) + list(join.warnings)
     for col in amount_columns:
         if col not in bridge_columns:
-            side = "old" if col in old.headers else "new"
-            warnings.append(f"amount column {col!r} exists only in the {side} file; "
-                            f"no totals bridge for it (join preflight still measured)")
+            if col in old.headers:
+                warnings.append(
+                    f"amount column {col!r} exists only in the old file; "
+                    f"no totals bridge for it (join preflight still measured "
+                    f"on the old file)")
+            else:
+                warnings.append(
+                    f"amount column {col!r} exists only in the new file; "
+                    f"no totals bridge for it and no join preflight measure "
+                    f"(join measures read the old/left file)")
         if col in cols:
             warnings.append(f"column {col!r} is used as both key and amount")
+    if tolerance is not None:
+        for bridge in bridges:
+            if abs(Fraction(bridge.delta)) > Fraction(tolerance):
+                warnings.append(
+                    f"tolerance {tolerance:f} is per-cell, but the "
+                    f"{bridge.column!r} total moved by {bridge.delta:f}, "
+                    f"more than the tolerance; small per-cell differences "
+                    f"add up, so this is not a clean match")
     for bridge in bridges:
         if bridge.mixed_currency:
             warnings.append(
@@ -830,25 +937,30 @@ def compare(old: Table, new: Table, key: KeyArg,
         keys=cols,
         old_rows=len(old.rows),
         new_rows=len(new.rows),
-        matched_keys=sorted(old_labels[i] for i in matched),
-        added_keys=sorted(new_labels[i] for i in added),
-        removed_keys=sorted(old_labels[i] for i in removed),
+        matched_keys=[labels[i] for i in ordered(matched)],
+        added_keys=[labels[i] for i in ordered(added)],
+        removed_keys=[labels[i] for i in ordered(removed)],
         changed=changed,
         columns_added=[c for c in new.headers if c not in old.headers],
         columns_removed=[c for c in old.headers if c not in new.headers],
-        duplicate_keys_old=_duplicates(old_groups, cols),
-        duplicate_keys_new=_duplicates(new_groups, cols),
+        duplicate_keys_old=_duplicates(old_groups, cols, labels),
+        duplicate_keys_new=_duplicates(new_groups, cols, labels),
         bridges=bridges,
         diagnoses=diagnoses,
         join_check=join,
         blank_key_rows_old=blank_old,
         blank_key_rows_new=blank_new,
         warnings=warnings,
-        added_rows=[r for i in sorted(added, key=new_labels.__getitem__)
-                    for r in new_groups[i]],
-        removed_rows=[r for i in sorted(removed, key=old_labels.__getitem__)
-                      for r in old_groups[i]],
+        added_rows=[r for i in ordered(added) for r in new_groups[i]],
+        removed_rows=[r for i in ordered(removed) for r in old_groups[i]],
         tolerance=tolerance,
+        duplicate_group_changes=duplicate_group_changes,
+        key_labels_old=[labels[i] for i in ordered(old_groups)],
+        key_labels_new=[labels[i] for i in ordered(new_groups)],
+        added_row_labels=[labels[i] for i in ordered(added)
+                          for _ in new_groups[i]],
+        removed_row_labels=[labels[i] for i in ordered(removed)
+                            for _ in old_groups[i]],
     )
 
 
@@ -889,6 +1001,11 @@ def _cells_equal(a: Any, b: Any, tolerance: Optional[Decimal] = None) -> bool:
         if da_text is not None and db_text is not None:
             return da_text == db_text
         return False
+    # A currency marker is part of the value: $100 is not 100, and not
+    # €100, with or without tolerance. ($100 vs 100 USD stays equal:
+    # the canonical currency is the same.)
+    if set(_currencies_in(a)) != set(_currencies_in(b)):
+        return False
     if tolerance is None and isinstance(a, str) and isinstance(b, str):
         return a == b
     da, db = to_decimal(a), to_decimal(b)
@@ -900,6 +1017,80 @@ def _cells_equal(a: Any, b: Any, tolerance: Optional[Decimal] = None) -> bool:
         return da == db
     return display(a) == display(b)
 
+
+def _cell_canonical(value: Any) -> tuple:
+    """Value identity for duplicate-group multisets.
+
+    Numeric values compare by exact value plus currency, so 100, "100"
+    and 100.0 are one value while $100 and €100 are not; dates compare
+    by ISO text (a date equals its ISO string); bool, null and text
+    stay distinct types. Format-only numeric differences inside a
+    duplicate group ("1.0" vs "1.00") are not value differences here.
+    """
+    if value is None:
+        return ("null", "")
+    if isinstance(value, bool):
+        return ("bool", str(value).lower())
+    date_text = _as_date_text(value)
+    if date_text is not None and (isinstance(value, (datetime.datetime, datetime.date))
+                                  or isinstance(value, str)):
+        return ("date", date_text)
+    number = to_decimal(value)
+    if number is not None:
+        return ("num", _decimal_identity(number),
+                ",".join(sorted(set(_currencies_in(value)))))
+    if isinstance(value, str):
+        return ("str", value)
+    return ("str", display(value))
+
+
+def _group_values_equal(old_vals: list, new_vals: list,
+                        tolerance: Optional[Decimal]) -> bool:
+    from collections import Counter
+    if Counter(map(_cell_canonical, old_vals)) == \
+            Counter(map(_cell_canonical, new_vals)):
+        return True
+    if tolerance is None or len(old_vals) != len(new_vals):
+        return False
+    # Tolerance is per-cell; inside a group the honest pairing is the
+    # sorted one. Non-numeric values must still match exactly as a
+    # multiset, numeric ones pairwise within tolerance per currency.
+    def split(vals):
+        numeric, other = [], []
+        for v in vals:
+            number = to_decimal(v)
+            if number is not None and not isinstance(v, bool):
+                numeric.append((tuple(sorted(set(_currencies_in(v)))), number))
+            else:
+                other.append(_cell_canonical(v))
+        return sorted(numeric), Counter(other)
+    old_num, old_other = split(old_vals)
+    new_num, new_other = split(new_vals)
+    if old_other != new_other or len(old_num) != len(new_num):
+        return False
+    return all(oc == nc and abs(Fraction(ov) - Fraction(nv)) <= Fraction(tolerance)
+               for (oc, ov), (nc, nv) in zip(old_num, new_num))
+
+
+def _duplicate_group_changes(matched, old_groups, new_groups, common_columns,
+                             labels, tolerance) -> list[DuplicateGroupChange]:
+    changes: list[DuplicateGroupChange] = []
+    for ident in sorted(matched, key=lambda i: _ident_sort_key(labels, i)):
+        old_rows, new_rows = old_groups[ident], new_groups[ident]
+        if len(old_rows) == 1 and len(new_rows) == 1:
+            continue
+        for col in common_columns:
+            old_vals = [r.get(col) for r in old_rows]
+            new_vals = [r.get(col) for r in new_rows]
+            if _group_values_equal(old_vals, new_vals, tolerance):
+                continue
+            def shown(vals):
+                return tuple(display(v) for v in sorted(
+                    vals, key=lambda v: (_cell_canonical(v), display(v))))
+            changes.append(DuplicateGroupChange(
+                key=labels[ident], column=col,
+                old_values=shown(old_vals), new_values=shown(new_vals)))
+    return changes
 
 
 def _frac_to_decimal(fr: Fraction) -> Decimal:
@@ -975,7 +1166,7 @@ def _bridge(column, old_groups, new_groups, matched, added, removed) -> Bridge:
 
 def join_check(left: Table, right: Table, key: KeyArg,
                measure_column: Union[None, str, Iterable[str]] = None,
-               _left_groups=None, _right_groups=None) -> JoinCheck:
+               _left_groups=None, _right_groups=None, _labels=None) -> JoinCheck:
     cols = key_columns(key)
     for col in cols:
         _require_column(left, col, "Key")
@@ -1022,8 +1213,12 @@ def join_check(left: Table, right: Table, key: KeyArg,
         matched_keys=len(matched),
         left_unmatched_rows=left_unmatched,
         right_unmatched_rows=right_unmatched,
-        duplicate_keys_left=_duplicates(left_groups, cols),
-        duplicate_keys_right=_duplicates(right_groups, cols),
+        duplicate_keys_left=_duplicates(
+            left_groups, cols,
+            _labels or _label_map(left_groups, right_groups, cols=cols)),
+        duplicate_keys_right=_duplicates(
+            right_groups, cols,
+            _labels or _label_map(left_groups, right_groups, cols=cols)),
         measures=measures,
         warnings=warnings,
     )
@@ -1077,11 +1272,17 @@ def _classify(value: Any, candidate_value: Any) -> Optional[tuple[str, str]]:
     # Currency difference is its own reason, never a format suggestion.
     cur_v, cur_c = _currencies_in(value), _currencies_in(candidate_value)
     dv, dc = to_decimal(value), to_decimal(candidate_value)
-    if cur_v and cur_c and set(cur_v) != set(cur_c) and dv is not None and dv == dc:
+    if set(cur_v) != set(cur_c) and dv is not None and dv == dc:
+        if cur_v and cur_c:
+            detail = (f"same number in different currencies "
+                      f"({', '.join(cur_v)} vs {', '.join(cur_c)})")
+        else:
+            marked = cur_v or cur_c
+            detail = (f"same number, but one side carries currency "
+                      f"{', '.join(marked)} and the other is a plain number")
         return ("currency-difference",
-                f"same number in different currencies ({', '.join(cur_v)} vs "
-                f"{', '.join(cur_c)}); converting currency is a business decision, "
-                f"not a formatting fix")
+                detail + "; converting currency is a business decision, "
+                "not a formatting fix")
     if text == cand:
         if type(value) is not type(candidate_value):
             da, db = _as_date_text(value), _as_date_text(candidate_value)
@@ -1138,7 +1339,8 @@ def _classify(value: Any, candidate_value: Any) -> Optional[tuple[str, str]]:
 
 
 
-def diagnose_unmatched(old, new, key, removed, added, old_groups, new_groups) -> list[Diagnosis]:
+def diagnose_unmatched(old, new, key, removed, added, old_groups, new_groups,
+                       labels=None) -> list[Diagnosis]:
     """Classify each unmatched key against near matches on the other side.
 
     Candidate lookup is indexed by each normalisation the classifier uses,
@@ -1147,6 +1349,8 @@ def diagnose_unmatched(old, new, key, removed, added, old_groups, new_groups) ->
     component by component.
     """
     cols = key_columns(key)
+    if labels is None:
+        labels = _label_map(old_groups, new_groups, cols=cols)
     diagnoses: list[Diagnosis] = []
     for side, idents, groups, other_groups in (
         ("old", removed, old_groups, new_groups),
@@ -1157,8 +1361,11 @@ def diagnose_unmatched(old, new, key, removed, added, old_groups, new_groups) ->
             # the whole other file (this alone cost seconds at 100k rows
             # even for identical files).
             continue
-        other_rows = sorted((rows[0] for rows in other_groups.values()),
-                              key=lambda r: _key_label(r, cols))
+        other_idents = sorted(other_groups,
+                              key=lambda i: _ident_sort_key(labels, i))
+        other_rows = [other_groups[i][0] for i in other_idents]
+        other_label_by_row = {id(other_groups[i][0]): labels[i]
+                              for i in other_idents}
 
         def values(row):
             return tuple(row.get(c) for c in cols)
@@ -1195,8 +1402,7 @@ def diagnose_unmatched(old, new, key, removed, added, old_groups, new_groups) ->
             texts = tuple(display(v) for v in vals)
             for fn, idx in zip(transforms, indexes):
                 idx[fn(vals, texts)].append(r)
-        labels = {i: _key_label(groups[i][0], cols) for i in idents}
-        for ident in sorted(idents, key=labels.__getitem__):
+        for ident in sorted(idents, key=lambda i: _ident_sort_key(labels, i)):
             row = groups[ident][0]
             vals = values(row)
             texts = tuple(display(v) for v in vals)
@@ -1210,18 +1416,31 @@ def diagnose_unmatched(old, new, key, removed, added, old_groups, new_groups) ->
                         continue
                     seen.add(id(candidate_row))
                     cand_vals = values(candidate_row)
+                    # Every differing component must be explained, and
+                    # every explanation is reported: naming only the
+                    # first would leave the user fixing one column and
+                    # still not matching.
+                    parts: list[tuple[str, str]] = []
+                    explained = True
                     for pos, (v, cv) in enumerate(zip(vals, cand_vals)):
                         if key_identity(v) == key_identity(cv):
                             continue
                         result = _classify(v, cv)
-                        if result:
-                            reason, detail = result
-                            if len(cols) > 1:
-                                detail = f"key column {cols[pos]!r}: {detail}"
-                            found = Diagnosis(labels[ident], side, reason,
-                                              detail, _key_label(candidate_row, cols))
+                        if result is None:
+                            explained = False
                             break
-                    if found:
+                        reason, detail = result
+                        if len(cols) > 1:
+                            detail = f"key column {cols[pos]!r}: {detail}"
+                        parts.append((reason, detail))
+                    if explained and parts:
+                        reasons = {r for r, _ in parts}
+                        reason = (parts[0][0] if len(reasons) == 1
+                                  else "multiple-differences")
+                        found = Diagnosis(
+                            labels[ident], side, reason,
+                            "; ".join(d for _, d in parts),
+                            other_label_by_row[id(candidate_row)])
                         break
             diagnoses.append(found or Diagnosis(
                 labels[ident], side, "not-present",
@@ -1239,19 +1458,28 @@ def fixed_key_suggestions(comparison: Comparison) -> list[dict[str, str]]:
 
     Currency, type and empty/null differences are never suggested as
     fixes: changing them is a business decision, not formatting. When
-    several keys would collapse onto one suggestion, the note says so.
+    several keys would collapse onto one suggestion, or the suggestion
+    already exists as a key in the same file, the note says so:
+    applying it would create a duplicate.
     """
     raw = [d for d in comparison.diagnoses
            if d.candidate is not None and d.reason in _SAFE_FIX_REASONS]
     target_counts: dict[str, int] = {}
     for d in raw:
         target_counts[d.candidate] = target_counts.get(d.candidate, 0) + 1
+    existing = {"old": set(comparison.key_labels_old),
+                "new": set(comparison.key_labels_new)}
     suggestions = []
     for d in raw:
-        note = ""
+        notes = []
         if target_counts.get(d.candidate, 0) > 1:
-            note = ("warning: multiple keys map to this suggestion; "
-                    "applying all would create duplicates")
+            notes.append("warning: multiple keys map to this suggestion; "
+                         "applying all would create duplicates")
+        if d.candidate in existing.get(d.side, set()):
+            notes.append(
+                f"warning: suggested key already exists in the {d.side} "
+                f"file; applying this fix would create a duplicate key")
+        note = "; ".join(notes)
         suggestions.append({
             "side": d.side,
             "original_key": d.key,
@@ -1274,15 +1502,27 @@ def diff_rows(comparison: Comparison) -> list[dict[str, str]]:
     for col in comparison.columns_removed:
         out.append({"type": "column-removed", "key": "", "column": col,
                     "old_value": col, "new_value": ""})
-    for row in comparison.added_rows:
-        out.append({"type": "added", "key": _key_label(row, cols), "column": "",
+    added_labels = comparison.added_row_labels or [
+        _key_label(row, cols) for row in comparison.added_rows]
+    removed_labels = comparison.removed_row_labels or [
+        _key_label(row, cols) for row in comparison.removed_rows]
+    for row, label in zip(comparison.added_rows, added_labels):
+        out.append({"type": "added", "key": label, "column": "",
                     "old_value": "", "new_value": _row_text(row)})
-    for row in comparison.removed_rows:
-        out.append({"type": "removed", "key": _key_label(row, cols), "column": "",
+    for row, label in zip(comparison.removed_rows, removed_labels):
+        out.append({"type": "removed", "key": label, "column": "",
                     "old_value": _row_text(row), "new_value": ""})
     for ch in comparison.changed:
         out.append({"type": "changed", "key": ch.key, "column": ch.column,
                     "old_value": display(ch.old), "new_value": display(ch.new)})
+    import json as _json
+    for change in comparison.duplicate_group_changes:
+        out.append({"type": "duplicate-group-changed", "key": change.key,
+                    "column": change.column,
+                    "old_value": _json.dumps(list(change.old_values),
+                                             ensure_ascii=False),
+                    "new_value": _json.dumps(list(change.new_values),
+                                             ensure_ascii=False)})
     for b in comparison.bridges:
         if b.duplicate_delta != 0:
             out.append({"type": "duplicate-group-delta", "key": "",

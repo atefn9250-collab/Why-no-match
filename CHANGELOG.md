@@ -6,6 +6,27 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-16
+
+### Fixed
+- No more silent false matches: unread Excel sheets (visible or hidden)
+  are named in a warning, and formula cells without a cached value warn
+  as unknown instead of reading as clean blanks.
+- A match under `--tolerance` is labelled as such, and an amount total
+  that still moves by more than the tolerance warns and exits `1`.
+- When totals coincide (delta 0) but few or no keys matched, the summary
+  warns that the agreement is arithmetic, not evidence the files match.
+- An `--amount` column present only in the new file no longer claims a
+  join preflight measure that was never taken; `--fixed-keys`
+  suggestions that would collide with an existing key say so.
+- Value differences inside duplicate-key groups are reported as sorted
+  multisets in the reports and `--diffs`.
+- Same-label keys of different types are distinguished in reports and
+  ordering is deterministic; huge totals print exactly (rounding, when
+  unavoidable, is marked); currency is compared canonically (`$100`
+  equals neither `100` nor `€100`, even under tolerance); composite-key
+  diagnosis names every differing component.
+
 ## [0.3.0] - 2026-12-13
 
 ### Fixed

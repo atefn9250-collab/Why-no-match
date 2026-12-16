@@ -5,7 +5,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+"></a>
-  <img src="https://img.shields.io/badge/tests-120%20passing-brightgreen.svg" alt="120 tests passing">
+  <img src="https://img.shields.io/badge/tests-145%20passing-brightgreen.svg" alt="145 tests passing">
   <img src="https://img.shields.io/badge/stress-180%2F180-brightgreen.svg" alt="180 of 180 stress cases">
 </p>
 
@@ -127,12 +127,15 @@ why-no-match OLD NEW --key COLUMN [--key COLUMN ...]   # composite keys
 Composite keys: `--key branch,invoice` or `--key branch --key invoice`
 (both forms can be mixed). `--amount` may be repeated for several
 columns; naming the same column twice is de-duplicated. An `--amount`
-column present in only one file still gets join preflight (the
-fact-table × dimension-table case) with a warning and no bridge.
+column present only in the old file still gets join preflight (the
+fact-table × dimension-table case) with a warning and no bridge; present
+only in the new file it gets neither, and the warning says so.
 Inputs may be `.csv`, `.tsv`, `.txt`, `.xlsx` or `.xlsm`; CSV delimiters
 (`,`, `;`, tab, `|`) are sniffed. `--limit 0`
 shows all detail entries; a negative limit is an error. `--tolerance`
-applies to every numeric cell, not only `--amount` columns. Each output
+applies per numeric cell, not only `--amount` columns; a match under
+tolerance is labelled as such, and if an amount total still moves by
+more than the tolerance the report warns and exits `1`. Each output
 flag (`--report`, `--html`, `--diffs`, `--fixed-keys`) needs its own
 path: two outputs pointing at the same file, or an output overwriting
 an input, are rejected before anything is printed or written.
@@ -182,7 +185,11 @@ code (`$` / `USD`, `€` / `EUR`) count as the same currency.
 Files are read strictly: duplicate column names, rows wider or narrower
 than the header, and unclosed CSV quotes are errors, not silently dropped
 data. UTF-8, UTF-16/32 and cp1252/Latin-1 encodings are auto-detected
-(`--encoding` overrides). Reports never overwrite an input file.
+(`--encoding` overrides). Reports never overwrite an input file. For
+Excel files only one sheet is read (the first visible, or `--sheet-old` /
+`--sheet-new`); every other sheet, visible or hidden, is named in a
+warning. Formula cells without a cached value (common in
+script-generated files) are unknown, not blank, and warn likewise.
 
 ## Honest limits
 
@@ -193,8 +200,10 @@ data. UTF-8, UTF-16/32 and cp1252/Latin-1 encodings are auto-detected
   truncated a 16-digit ID before the file reached this tool, the tool can
   flag the damage; it cannot invent the lost digits.
 - **Cell-by-cell changes are reported for unique keys.** When a key is
-  duplicated, the tool reports the duplicates and still closes the totals
-  bridge, but does not guess which duplicate row changed. Duplicated
+  duplicated, the tool reports the duplicates, still closes the totals
+  bridge, and reports value differences inside the group as sorted
+  multisets (in the report and `--diffs`), but does not guess which
+  duplicate row changed. Duplicated
   keys count as "files differ" (exit code `1`) even if the two files are
   identical, because a duplicated key is itself a reconciliation problem.
   Any warning (blank keys, mixed currencies, merged cells, encoding
@@ -220,7 +229,7 @@ pytest
 
 ## Quality
 
-120 unit and regression tests, a 180-case stress suite, and the audit
+145 unit and regression tests, a 180-case stress suite, and the audit
 reports behind the current release live in [`docs/audits/`](docs/audits/).
 
 ## License

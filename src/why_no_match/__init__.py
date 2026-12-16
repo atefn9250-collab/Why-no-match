@@ -13,6 +13,6 @@ names for a composite key. See README.md for the full guide.
 from .core import (Comparison, JoinCheck, Table, compare, diff_rows,
                    fixed_key_suggestions, join_check, read_table)
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 __all__ = ["Comparison", "JoinCheck", "Table", "compare", "diff_rows",
            "fixed_key_suggestions", "join_check", "read_table", "__version__"]
