@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1026"/>
+      <stop offset="0.55" stop-color="#123a5c"/>
+      <stop offset="1" stop-color="#0e7c7b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffd166"/>
+      <stop offset="1" stop-color="#3ddc97"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="360" rx="24" fill="url(#bg)"/>
+  <circle cx="1150" cy="40" r="170" fill="#ffffff" opacity="0.06"/>
+  <circle cx="90" cy="330" r="140" fill="#ffffff" opacity="0.05"/>
+  <g opacity="0.18" stroke="#ffffff" stroke-width="1">
+    <path d="M0 300 L1280 180" fill="none"/>
+    <path d="M0 330 L1280 210" fill="none"/>
+  </g>
+  <text x="70" y="105" fill="#ffffff" font-size="76" font-weight="800" letter-spacing="-1">why-no-match</text>
+  <rect x="72" y="128" width="210" height="7" rx="3.5" fill="url(#accent)"/>
+  <text x="70" y="182" fill="#dbeafe" font-size="30" font-weight="600">Why don't these two files match?</text>
+  <text x="70" y="224" fill="#b8c7dd" font-size="21">Exact reconciliation for Excel &amp; CSV — every unit explained, no guessing.</text>
+  <g font-size="17" font-weight="700">
+    <rect x="70" y="262" width="178" height="42" rx="21" fill="#ffffff" opacity="0.14"/>
+    <text x="159" y="289" fill="#ffffff" text-anchor="middle">Totals bridge</text>
+    <rect x="264" y="262" width="178" height="42" rx="21" fill="#ffffff" opacity="0.14"/>
+    <text x="353" y="289" fill="#ffffff" text-anchor="middle">Join preflight</text>
+    <rect x="458" y="262" width="208" height="42" rx="21" fill="#ffffff" opacity="0.14"/>
+    <text x="562" y="289" fill="#ffffff" text-anchor="middle">Key diagnosis</text>
+  </g>
+  <g font-family="ui-monospace, Menlo, Consolas, monospace">
+    <rect x="830" y="78" width="370" height="205" rx="16" fill="#0d1117" opacity="0.88"/>
+    <circle cx="862" cy="106" r="6" fill="#f85149"/><circle cx="886" cy="106" r="6" fill="#d29922"/><circle cx="910" cy="106" r="6" fill="#3fb950"/>
+    <text x="862" y="152" fill="#8b949e" font-size="17">amount total</text>
+    <text x="862" y="196" fill="#ffffff" font-size="34" font-weight="700">2,550 → 3,200</text>
+    <text x="862" y="234" fill="#3ddc97" font-size="18">delta 650 · bridge closes exactly</text>
+    <text x="862" y="262" fill="#ffa657" font-size="17">'A-3' vs 'A-3 ' = trailing space</text>
+  </g>
+</svg>

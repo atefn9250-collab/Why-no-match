@@ -1,7 +1,21 @@
-# why-no-match
+<p align="center">
+  <img src="assets/banner.svg" alt="why-no-match — exact reconciliation for Excel and CSV files" width="100%">
+</p>
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+"></a>
+  <img src="https://img.shields.io/badge/tests-120%20passing-brightgreen.svg" alt="120 tests passing">
+  <img src="https://img.shields.io/badge/stress-180%2F180-brightgreen.svg" alt="180 of 180 stress cases">
+</p>
+
+<p align="center">
+  <a href="#example"><strong>Example</strong></a> ·
+  <a href="#install"><strong>Install</strong></a> ·
+  <a href="#usage"><strong>Usage</strong></a> ·
+  <a href="#honest-limits"><strong>Honest limits</strong></a> ·
+  <a href="docs/audits/"><strong>Audits</strong></a>
+</p>
 
 **Sales says 1,200 active accounts. Finance says 980. The meeting spends forty
 minutes on whose number is real.**
